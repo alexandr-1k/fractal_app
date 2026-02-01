@@ -10,6 +10,9 @@ RUN apt install -y python3-minimal python3-pip pipx git less vim sudo cmake make
 # Install additional tools and libraries
 RUN apt install -y libsfml-dev
 
+# Istall some tools for tests
+RUN apt install -y xvfb xdotool
+
 # Cleanup
 RUN apt autoremove -y \
     && apt autoclean \
