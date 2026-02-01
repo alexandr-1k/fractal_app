@@ -7,13 +7,14 @@
 #include <SFML/Graphics.hpp>
 
 #include <exec/any_sender_of.hpp>
-#include <exec/repeat_effect_until.hpp>
+#include <exec/repeat_until.hpp>
 #include <exec/static_thread_pool.hpp>
 #include <stdexec/execution.hpp>
 
 #include "mandelbrot_sender.hpp"
 #include "sfml_display_sender.hpp"
 #include "sfml_events_handler.hpp"
+#include "stdexec/__detail/__execution_fwd.hpp"
 #include "types_sfml.hpp"
 
 using namespace std::chrono_literals;
@@ -43,34 +44,45 @@ private:
 
 class MandelbrotApp {
 public:
-    MandelbrotApp() : compute_pool_{std::max(1u, std::thread::hardware_concurrency())}, sfml_thread_{1} {
+    MandelbrotApp() : compute_pool_{std::max(1u, std::thread::hardware_concurrency())} {
         std::println("hardware_concurrency: {}\n", std::thread::hardware_concurrency());
     }
 
     void Run() {
+        // NOTE: I could not create the window on non-main threads
+        // https://www.sfml-dev.org/tutorials/3.0/window/window/#on-windows-a-window-which-is-bigger-than-the-desktop-will-not-behave-correctly
+
+        state_ = std::make_unique<SfmlState>(
+            RenderSettings{.width = 800, .height = 600, .max_iterations = 100, .escape_radius = 2.0});
+
         auto compute_sched = compute_pool_.get_scheduler();
-        auto sfml_sched = sfml_thread_.get_scheduler();
 
-        auto initialize =
-            ex::on(sfml_sched,
-                   ex::just() | ex::then([this]() {
-                       state_ = std::make_unique<SfmlState>(  //
-                           RenderSettings{.width = 800, .height = 600, .max_iterations = 100, .escape_radius = 2.0});
-                   }));
-        ex::sync_wait(std::move(initialize));
+        auto process_frame =
+            ex::just() | ex::then([this, compute_sched]() {
+                ex::sync_wait(SfmlEventHandler(state_->window, state_->render_settings, state_->app_state));
 
-        auto process_frame = ex::just(); // Ваш код здесь
+                auto compute_sender =
+                    mandelbrot::MakeComputeSender(state_->render_settings, state_->app_state.viewport) |
+                    ex::then([&](std::unique_ptr<FrameBuffer> fb) {
+                        state_->fb = std::move(*fb);
+                        return &state_->fb;
+                    });
+                ex::sync_wait(ex::on(compute_sched, compute_sender));
+
+                ex::sync_wait(ex::just() | ex::then([&] { return &state_->fb; }) |
+                              render::MakeSfmlDisplaySender(*state_));
+
+                WaitForFPS(state_->frame_clock, WaitForFPS::TARGET_FPS)();
+            });
 
         auto repeated_pipeline = std::move(process_frame) | ex::then([this] { return state_->app_state.should_exit; }) |
-                                 exec::repeat_effect_until();
+                                 exec::repeat_until();
         ex::sync_wait(std::move(repeated_pipeline));
     }
 
 private:
     std::unique_ptr<SfmlState> state_;
-
     exec::static_thread_pool compute_pool_;
-    exec::static_thread_pool sfml_thread_;
 };
 
 int main() {

@@ -2,7 +2,9 @@
 
 #include "types_sfml.hpp"
 
+#include <print>
 #include <stdexec/execution.hpp>
+namespace ex = stdexec;
 
 namespace render {
 
